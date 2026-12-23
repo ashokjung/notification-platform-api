@@ -1,0 +1,3 @@
+# Accepted findings, as commit:file:rule:line. CI scans the whole history, so a later fix does not clear them.
+# SonarQube's public factory login (admin/admin) on a local container. scripts/sonar.sh replaces it at once.
+7005e0c2010bd065035d8f7ad3168bf51660604b:scripts/sonar.sh:curl-auth-user:25

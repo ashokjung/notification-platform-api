@@ -22,8 +22,9 @@ done
 if [[ ! -f "$password_file" ]]; then
   mkdir -p .dev
   password="Aa1!$(node -p "require('node:crypto').randomBytes(18).toString('hex')")"
-  curl -fsS -u admin:admin -X POST "$url/api/users/change_password" \
-    --data-urlencode login=admin --data-urlencode previousPassword=admin --data-urlencode "password=$password"
+  factory=admin # SonarQube ships with the same default user name and password
+  curl -fsS -u "$factory:$factory" -X POST "$url/api/users/change_password" \
+    --data-urlencode login=admin --data-urlencode "previousPassword=$factory" --data-urlencode "password=$password"
   (umask 077 && printf '%s' "$password" >"$password_file")
 fi
 auth="admin:$(cat "$password_file")"

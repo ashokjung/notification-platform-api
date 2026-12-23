@@ -9,6 +9,7 @@ import type { MockProvider } from '../../src/channels/providers/mock.provider';
 import { migrate } from '../../src/cli/migrate';
 import { DeliveryProcessor } from '../../src/delivery/delivery.processor';
 import { ReconcilerService } from '../../src/delivery/reconciler.service';
+import { IntervalLoop } from '../../src/infra/interval';
 import { PrismaService } from '../../src/infra/prisma.service';
 import { RedisService } from '../../src/infra/redis.service';
 import { createEvent } from '../../src/messaging/events';
@@ -19,9 +20,6 @@ import { AdmissionService } from '../../src/notifications/admission.service';
 import { TEST_DATABASE_URL, TEST_RABBITMQ_URL } from '../support/env';
 import { FlakyProxy } from '../support/flaky-proxy';
 import { Platform, email, receiptFor, until } from '../support/platform';
-
-/** Loops are effectively off in these tests; each step is driven by hand. */
-const MANUAL = { DISPATCH_INTERVAL_MS: '3600000', OUTBOX_INTERVAL_MS: '3600000' };
 
 describe('failure recovery', () => {
   let p: Platform;
@@ -35,6 +33,15 @@ describe('failure recovery', () => {
     await p.stopWorker();
   });
 
+  /**
+   * A worker whose background loops never run, so that each step is driven by hand. A long interval is
+   * not enough: every loop also runs once at startup, which races with the test on a slow machine.
+   */
+  const startManualWorker = () => {
+    jest.spyOn(IntervalLoop.prototype, 'start').mockReturnValue(undefined);
+    return p.startWorker();
+  };
+
   it('accepts work while no worker is running and sends it once one starts', async () => {
     const n = await p.notify();
     expect((await p.delivery(n.id)).status).toBe('ACCEPTED');
@@ -43,7 +50,7 @@ describe('failure recovery', () => {
   });
 
   it('keeps events in the outbox when the broker does not confirm them', async () => {
-    const worker = await p.startWorker(MANUAL);
+    const worker = await startManualWorker();
     await p.notify();
     const rabbit = worker.get(RabbitService);
     const relay = worker.get(OutboxRelay);
@@ -60,7 +67,7 @@ describe('failure recovery', () => {
   });
 
   it('insists that work reaches a queue but lets other events have no subscriber', async () => {
-    const worker = await p.startWorker(MANUAL);
+    const worker = await startManualWorker();
     const id = randomUUID();
     const send = (routingKey: string) =>
       worker.get(RabbitService).publish([{ id, routingKey, envelope: {} }]);
@@ -170,7 +177,7 @@ describe('failure recovery', () => {
   });
 
   it('records the outcome even if the database fails briefly after the send', async () => {
-    const worker = await p.startWorker(MANUAL);
+    const worker = await startManualWorker();
     const n = await p.notify({ hold: true });
     await p.db.notification.update({ where: { id: n.id }, data: { status: 'QUEUED' } });
     const db = worker.get(PrismaService);
@@ -214,7 +221,7 @@ describe('failure recovery', () => {
         { id: 'small', maxInFlight: 10 },
       ],
     });
-    const worker = await p.startWorker(MANUAL);
+    const worker = await startManualWorker();
     const { recipient: _, ...content } = email();
     await p.call(
       'post',
@@ -239,7 +246,7 @@ describe('failure recovery', () => {
   });
 
   it('dispatches quickly from a deep backlog even when table statistics are out of date', async () => {
-    const worker = await p.startWorker(MANUAL);
+    const worker = await startManualWorker();
     await p.db.tenant.create({ data: { id: 'acme', maxInFlight: 1000 } });
     const insert = (tenant: string, status: string, count: number) =>
       p.db.$executeRaw`
@@ -261,7 +268,7 @@ describe('failure recovery', () => {
 
   it('dispatches by priority within a tenant', async () => {
     await p.db.tenant.create({ data: { id: 'acme', maxInFlight: 2 } });
-    const worker = await p.startWorker(MANUAL);
+    const worker = await startManualWorker();
     await p.notify({ priority: 'BULK' });
     await p.notify({ priority: 'NORMAL' });
     const otp = await p.notify({ priority: 'HIGH' });
