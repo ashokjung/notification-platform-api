@@ -124,7 +124,7 @@ jobs:
     with:
       registry: dockerhub # or ghcr, which needs no secrets
       context: .
-      platforms: linux/amd64
+      platforms: linux/amd64,linux/arm64   # add this line for multi-arch builds
       tag-latest: true
     secrets:
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
