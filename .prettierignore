@@ -1,0 +1,8 @@
+dist
+coverage
+node_modules
+package-lock.json
+prisma/migrations
+deploy/helm/*/templates
+deploy/k8s/notification-platform.yaml
+docs/openapi.json

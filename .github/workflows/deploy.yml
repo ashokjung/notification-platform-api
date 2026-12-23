@@ -1,0 +1,48 @@
+# Manual deployment of an image that CI already built, scanned and pushed.
+# Copy the digest from the "Docker image" job summary of the CI run.
+#
+# Needs, per GitHub Environment: the KUBECONFIG_B64 secret, and a
+# deploy/helm/notification-platform/values-<environment>.yaml file in the repository.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: Target environment
+        type: choice
+        options: [staging, production]
+        default: staging
+      action:
+        description: Deploy, or roll back to the previous revision
+        type: choice
+        options: [deploy, rollback]
+        default: deploy
+      image-repository:
+        description: For example docker.io/ashokjung/notification-platform-api
+        type: string
+        required: false
+      image-digest:
+        description: sha256:... from the CI summary (needed for deploy)
+        type: string
+        required: false
+
+permissions: {}
+
+jobs:
+  deploy:
+    permissions:
+      contents: read
+      id-token: write
+    uses: ashokjung/github-actions-platform/.github/workflows/deploy-helm.yml@v1
+    with:
+      environment: ${{ inputs.environment }}
+      action: ${{ inputs.action }}
+      chart: deploy/helm/notification-platform
+      release-name: notification-platform
+      namespace: notification-platform
+      values-files: deploy/helm/notification-platform/values-${{ inputs.environment }}.yaml
+      image-repository: ${{ inputs.image-repository }}
+      image-digest: ${{ inputs.image-digest }}
+    secrets:
+      KUBECONFIG_B64: ${{ secrets.KUBECONFIG_B64 }}

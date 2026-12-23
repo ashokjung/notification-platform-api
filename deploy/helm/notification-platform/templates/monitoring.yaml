@@ -1,0 +1,39 @@
+{{- if .Values.monitoring.serviceMonitor }}
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "np.labels" . | nindent 4 }}
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: notification-platform
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  endpoints:
+    - { port: http, path: /metrics, interval: 15s }
+---
+{{- end }}
+{{- if .Values.monitoring.prometheusRule }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "np.labels" . | nindent 4 }}
+spec:
+  {{- .Files.Get "files/alerts.yml" | nindent 2 }}
+---
+{{- end }}
+{{- if .Values.monitoring.dashboard }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-dashboard
+  labels:
+    {{- include "np.labels" . | nindent 4 }}
+    grafana_dashboard: '1'
+data:
+  notification-platform.json: |
+    {{- .Files.Get "files/dashboard.json" | nindent 4 }}
+{{- end }}

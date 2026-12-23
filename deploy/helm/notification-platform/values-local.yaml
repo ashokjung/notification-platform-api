@@ -1,0 +1,17 @@
+# kind or minikube, together with deploy/k8s/local-dependencies.yaml. See the README.
+image: { repository: notification-platform-api, tag: local, pullPolicy: Never }
+config:
+  APP_ENV: local
+  SWAGGER_ENABLED: 'true'
+  TRUST_PROXY_HOPS: '0'
+  JWT_ISSUER: http://localhost/dev-issuer
+  JWT_JWKS_URI: ''
+  JWT_JWKS_FILE: /etc/dev-auth/jwks.json
+  EMAIL_PROVIDERS: mock-email,mock-email-backup
+  SMS_PROVIDERS: mock-sms
+  PUSH_PROVIDERS: mock-push
+  MOCK_CALLBACK_URL: http://notification-platform-api/api/v1/webhooks
+localJwksConfigMap: dev-jwks
+api: { replicas: 1, autoscaling: { enabled: false } }
+worker: { replicas: 1, autoscaling: { enabled: false } }
+networkPolicy: { enabled: false }

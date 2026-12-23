@@ -1,0 +1,19 @@
+# Local SonarQube. Use it through `make sonar`, which also creates the token and runs the scanner.
+name: notification-platform-sonar
+services:
+  sonarqube:
+    image: sonarqube:community
+    environment: { SONAR_ES_BOOTSTRAP_CHECKS_DISABLE: 'true' }
+    ports: ['127.0.0.1:${SONAR_PORT:-9000}:9000']
+    volumes: ['data:/opt/sonarqube/data', 'extensions:/opt/sonarqube/extensions']
+    mem_limit: 3g
+
+  scanner:
+    profiles: [scan]
+    image: sonarsource/sonar-scanner-cli:latest
+    environment: { SONAR_HOST_URL: 'http://sonarqube:9000', SONAR_TOKEN: '${SONAR_TOKEN:-}' }
+    volumes: ['.:/usr/src']
+
+volumes:
+  data:
+  extensions:

@@ -1,0 +1,209 @@
+// Source of truth for the typed client. SQL migrations live in prisma/migrations
+// and are applied by `npm run db:migrate` (see src/cli/migrate.ts).
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+enum Channel {
+  EMAIL
+  SMS
+  PUSH
+}
+
+/// Declaration order is dispatch order (PostgreSQL sorts enums by position).
+enum Priority {
+  HIGH
+  NORMAL
+  BULK
+}
+
+enum NotificationStatus {
+  ACCEPTED // persisted, we owe the caller an outcome
+  SCHEDULED // accepted, waiting for scheduledAt
+  QUEUED // admitted to the broker
+  PROCESSING // a worker holds the lease and may be calling a provider
+  SENT // a provider accepted it; NOT proof of delivery
+  DELIVERED // a verified provider receipt confirmed delivery
+  RETRY_SCHEDULED // transient failure, waiting in a retry queue
+  FAILED // terminal failure (reason in lastErrorCode)
+  CANCELLED // terminal, cancelled before a worker claimed it
+}
+
+enum AttemptOutcome {
+  SENT
+  TRANSIENT_ERROR
+  PERMANENT_ERROR
+  UNKNOWN // the worker died mid-call, so the provider may or may not have it
+}
+
+/// Per-tenant limits. Rows are created on first use from configured defaults.
+model Tenant {
+  id            String   @id @db.VarChar(64)
+  ratePerMinute Int?     @map("rate_per_minute")
+  dailyQuota    Int?     @map("daily_quota")
+  maxInFlight   Int?     @map("max_in_flight")
+  createdAt     DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@map("tenants")
+}
+
+model Template {
+  id        String   @id @db.Uuid
+  tenantId  String   @map("tenant_id") @db.VarChar(64)
+  name      String   @db.VarChar(120)
+  channel   Channel
+  subject   String?  @db.VarChar(300)
+  body      String
+  version   Int      @default(1)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt DateTime @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, name, channel])
+  @@map("templates")
+}
+
+model Notification {
+  id               String             @id @db.Uuid
+  tenantId         String             @map("tenant_id") @db.VarChar(64)
+  batchId          String?            @map("batch_id") @db.Uuid
+  channel          Channel
+  priority         Priority           @default(NORMAL)
+  status           NotificationStatus
+  recipient        String             @db.VarChar(512)
+  subject          String?            @db.VarChar(300)
+  body             String
+  data             Json?
+  templateId       String?            @map("template_id") @db.Uuid
+  templateVersion  Int?               @map("template_version")
+  correlationId    String             @map("correlation_id") @db.VarChar(128)
+  /// W3C trace context of the request, so background work joins the same trace.
+  traceparent      String?            @db.VarChar(64)
+  createdBy        String             @map("created_by") @db.VarChar(255)
+  scheduledAt      DateTime?          @map("scheduled_at") @db.Timestamptz(3)
+  /// When the dispatcher may admit it. NULL = held until POST /{id}/send.
+  dueAt            DateTime?          @map("due_at") @db.Timestamptz(3)
+  expiresAt        DateTime?          @map("expires_at") @db.Timestamptz(3)
+  /// Monotonic fencing token: a message for attempt N only works when attempts = N-1.
+  attempts         Int                @default(0)
+  maxAttempts      Int                @map("max_attempts")
+  leaseUntil       DateTime?          @map("lease_until") @db.Timestamptz(3)
+  nextAttemptAt    DateTime?          @map("next_attempt_at") @db.Timestamptz(3)
+  lastErrorCode    String?            @map("last_error_code") @db.VarChar(64)
+  lastErrorMessage String?            @map("last_error_message") @db.VarChar(500)
+  createdAt        DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt        DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+  sentAt           DateTime?          @map("sent_at") @db.Timestamptz(3)
+  deliveredAt      DateTime?          @map("delivered_at") @db.Timestamptz(3)
+  attemptLog       DeliveryAttempt[]
+  timeline         StatusChange[]
+
+  @@index([tenantId, status, priority, dueAt]) // dispatcher and in-flight count
+  @@index([tenantId, createdAt(sort: Desc), id(sort: Desc)]) // list endpoint
+  @@index([tenantId, batchId])
+  @@index([status, updatedAt]) // reconciler
+  @@map("notifications")
+}
+
+model DeliveryAttempt {
+  id                String         @id @db.Uuid
+  tenantId          String         @map("tenant_id") @db.VarChar(64)
+  notificationId    String         @map("notification_id") @db.Uuid
+  attempt           Int
+  provider          String?        @db.VarChar(64)
+  providerMessageId String?        @map("provider_message_id") @db.VarChar(255)
+  outcome           AttemptOutcome
+  errorCode         String?        @map("error_code") @db.VarChar(64)
+  errorMessage      String?        @map("error_message") @db.VarChar(500)
+  durationMs        Int            @map("duration_ms")
+  createdAt         DateTime       @default(now()) @map("created_at") @db.Timestamptz(3)
+  notification      Notification   @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@unique([notificationId, attempt])
+  @@unique([provider, providerMessageId])
+  @@map("delivery_attempts")
+}
+
+/// Append-only status history shown by GET /api/v1/delivery/{id}.
+model StatusChange {
+  id             BigInt             @id @default(autoincrement())
+  tenantId       String             @map("tenant_id") @db.VarChar(64)
+  notificationId String             @map("notification_id") @db.Uuid
+  status         NotificationStatus
+  detail         String?            @db.VarChar(500)
+  occurredAt     DateTime           @default(now()) @map("occurred_at") @db.Timestamptz(3)
+  notification   Notification       @relation(fields: [notificationId], references: [id], onDelete: Cascade)
+
+  @@index([notificationId, id])
+  @@map("status_changes")
+}
+
+model IdempotencyRecord {
+  tenantId    String   @map("tenant_id") @db.VarChar(64)
+  operation   String   @db.VarChar(64)
+  key         String   @db.VarChar(128)
+  requestHash String   @map("request_hash") @db.Char(64)
+  response    Json
+  expiresAt   DateTime @map("expires_at") @db.Timestamptz(3)
+
+  @@id([tenantId, operation, key])
+  @@index([expiresAt])
+  @@map("idempotency_records")
+}
+
+/// Transactional outbox: written with the state change, published by the relay.
+model OutboxEvent {
+  seq         BigInt    @id @default(autoincrement())
+  eventId     String    @unique @map("event_id") @db.Uuid
+  routingKey  String    @map("routing_key") @db.VarChar(255)
+  envelope    Json
+  createdAt   DateTime  @default(now()) @map("created_at") @db.Timestamptz(3)
+  publishedAt DateTime? @map("published_at") @db.Timestamptz(3)
+
+  @@index([publishedAt, seq])
+  @@map("outbox_events")
+}
+
+/// Inbox: which consumer has already applied which event.
+model ProcessedEvent {
+  consumer    String   @db.VarChar(64)
+  eventId     String   @map("event_id") @db.Uuid
+  processedAt DateTime @default(now()) @map("processed_at") @db.Timestamptz(3)
+
+  @@id([consumer, eventId])
+  @@index([processedAt])
+  @@map("processed_events")
+}
+
+/// Verified provider receipts. The unique key makes webhook replays harmless.
+model WebhookReceipt {
+  id                String    @id @db.Uuid
+  provider          String    @db.VarChar(64)
+  providerEventId   String    @map("provider_event_id") @db.VarChar(255)
+  providerMessageId String    @map("provider_message_id") @db.VarChar(255)
+  outcome           String    @db.VarChar(16)
+  errorCode         String?   @map("error_code") @db.VarChar(64)
+  occurredAt        DateTime  @map("occurred_at") @db.Timestamptz(3)
+  receivedAt        DateTime  @default(now()) @map("received_at") @db.Timestamptz(3)
+  appliedAt         DateTime? @map("applied_at") @db.Timestamptz(3)
+
+  @@unique([provider, providerEventId])
+  @@index([provider, providerMessageId])
+  @@index([appliedAt, receivedAt])
+  @@map("webhook_receipts")
+}
+
+/// Analytics read model, projected from events.
+model DailyStat {
+  tenantId String   @map("tenant_id") @db.VarChar(64)
+  day      DateTime @db.Date
+  channel  Channel
+  metric   String   @db.VarChar(32)
+  count    BigInt   @default(0)
+
+  @@id([tenantId, day, channel, metric])
+  @@map("daily_stats")
+}

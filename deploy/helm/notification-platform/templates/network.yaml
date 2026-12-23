@@ -1,0 +1,67 @@
+{{- range $component := list "api" "worker" }}
+apiVersion: v1
+kind: Service
+metadata:
+  # The worker's Service only exists so Prometheus can find its metrics.
+  name: {{ $.Release.Name }}-{{ $component }}
+  labels:
+    {{- include "np.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  selector:
+    {{- include "np.selector" (dict "root" $ "component" $component) | nindent 4 }}
+  ports:
+    - { name: http, port: {{ $.Values.service.port }}, targetPort: http }
+---
+{{- end }}
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "np.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
+  tls:
+    - hosts: [{{ .Values.ingress.host }}]
+      secretName: {{ .Values.ingress.tlsSecretName }}
+  rules:
+    - host: {{ .Values.ingress.host }}
+      http:
+        paths:
+          # Only /api is public. /metrics and /health stay inside the cluster.
+          - path: /api
+            pathType: Prefix
+            backend:
+              service: { name: {{ .Release.Name }}-api, port: { name: http } }
+---
+{{- end }}
+{{- if .Values.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}
+  labels:
+    {{- include "np.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      app.kubernetes.io/name: notification-platform
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        {{- range .Values.networkPolicy.ingressFromNamespaces }}
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: {{ . }} }
+        {{- end }}
+      ports:
+        - { port: http, protocol: TCP }
+{{- end }}

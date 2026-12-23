@@ -1,0 +1,58 @@
+# Thresholds are starting points. The Helm chart ships the same rules as a PrometheusRule.
+# Every alert links to a section of docs/runbooks.md.
+groups:
+  - name: notification-platform
+    rules:
+      - alert: OutboxStuck
+        expr: max(outbox_oldest_age_seconds) > 60
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: Events are not reaching RabbitMQ
+          runbook: docs/runbooks.md#outboxstuck
+      - alert: DeadLetters
+        expr: max(queue_messages_ready{queue="notifications.dlq"}) > 0
+        for: 5m
+        labels: { severity: warning }
+        annotations:
+          summary: Messages could not be processed and are parked in the dead-letter queue
+          runbook: docs/runbooks.md#deadletters
+      - alert: ProviderCircuitOpen
+        expr: max by (provider) (provider_circuit_open) == 1
+        for: 2m
+        labels: { severity: critical }
+        annotations:
+          summary: 'Sending through {{ $labels.provider }} is suspended'
+          runbook: docs/runbooks.md#providercircuitopen
+      - alert: HighFailureRate
+        expr: |
+          sum by (channel) (rate(notification_transitions_total{status="FAILED"}[10m]))
+            / sum by (channel) (rate(notification_transitions_total{status=~"SENT|FAILED"}[10m])) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: 'More than 10% of {{ $labels.channel }} notifications are failing'
+          runbook: docs/runbooks.md#highfailurerate
+      - alert: BacklogGrowing
+        expr: max(notification_backlog{status="ACCEPTED"}) > 50000 and deriv(max(notification_backlog{status="ACCEPTED"})[15m:1m]) > 0
+        for: 15m
+        labels: { severity: warning }
+        annotations:
+          summary: Work is arriving faster than it is being sent
+          runbook: docs/runbooks.md#backloggrowing
+      - alert: ApiErrors
+        expr: |
+          sum(rate(http_request_duration_seconds_count{status=~"5.."}[5m]))
+            / sum(rate(http_request_duration_seconds_count[5m])) > 0.02
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: The API is returning server errors
+          runbook: docs/runbooks.md#apierrors
+      - alert: WebhooksRejected
+        expr: sum by (provider) (rate(webhook_receipts_total{result="rejected"}[10m])) > 0.1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: 'Receipts from {{ $labels.provider }} fail signature checks'
+          runbook: docs/runbooks.md#webhooksrejected

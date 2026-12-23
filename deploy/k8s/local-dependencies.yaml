@@ -1,0 +1,88 @@
+# PostgreSQL, RabbitMQ and Redis for a local cluster (kind or minikube). Single
+# replicas, no persistence, fixed passwords. In production use managed services or operators.
+apiVersion: v1
+kind: Secret
+metadata: { name: notification-platform }
+stringData:
+  DATABASE_URL: postgresql://app:app@postgres:5432/notifications
+  RABBITMQ_URL: amqp://app:app@rabbitmq:5672
+  REDIS_URL: redis://redis:6379
+  MOCK_WEBHOOK_SECRET: local-only-webhook-secret
+---
+apiVersion: v1
+kind: Service
+metadata: { name: postgres }
+spec: { selector: { app: postgres }, ports: [{ port: 5432 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: rabbitmq }
+spec: { selector: { app: rabbitmq }, ports: [{ port: 5672 }] }
+---
+apiVersion: v1
+kind: Service
+metadata: { name: redis }
+spec: { selector: { app: redis }, ports: [{ port: 6379 }] }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: postgres }
+spec:
+  selector: { matchLabels: { app: postgres } }
+  template:
+    metadata: { labels: { app: postgres } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: postgres
+          image: postgres:16-alpine
+          resources:
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 1Gi }
+            limits: { memory: 512Mi }
+          env:
+            - { name: POSTGRES_USER, value: app }
+            - { name: POSTGRES_PASSWORD, value: app }
+            - { name: POSTGRES_DB, value: notifications }
+          readinessProbe: { exec: { command: [pg_isready, -U, app, -d, notifications] }, periodSeconds: 3 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: rabbitmq }
+spec:
+  selector: { matchLabels: { app: rabbitmq } }
+  template:
+    metadata: { labels: { app: rabbitmq } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: rabbitmq
+          image: rabbitmq:3.13-alpine
+          resources:
+            requests: { cpu: 100m, memory: 256Mi, ephemeral-storage: 1Gi }
+            limits: { memory: 512Mi }
+          env:
+            - { name: RABBITMQ_DEFAULT_USER, value: app }
+            - { name: RABBITMQ_DEFAULT_PASS, value: app }
+          readinessProbe:
+            {
+              exec: { command: [rabbitmq-diagnostics, -q, check_port_connectivity] },
+              periodSeconds: 10,
+              timeoutSeconds: 10,
+            }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: { name: redis }
+spec:
+  selector: { matchLabels: { app: redis } }
+  template:
+    metadata: { labels: { app: redis } }
+    spec:
+      automountServiceAccountToken: false
+      containers:
+        - name: redis
+          image: redis:7-alpine
+          resources:
+            requests: { cpu: 50m, memory: 32Mi, ephemeral-storage: 128Mi }
+            limits: { memory: 192Mi }
+          readinessProbe: { exec: { command: [redis-cli, ping] }, periodSeconds: 3 }

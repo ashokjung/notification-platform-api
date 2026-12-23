@@ -1,0 +1,13 @@
+# Read automatically by the Trivy step in github-actions-platform.
+scan:
+  # Local-only databases with throwaway passwords; never deployed to a shared cluster.
+  skip-files:
+    - deploy/k8s/local-dependencies.yaml
+misconfiguration:
+  helm:
+    # The chart refuses to render without these, so Trivy would silently skip it.
+    set:
+      - image.repository=docker.io/example/notification-platform-api
+      - image.tag=scan
+      - config.JWT_ISSUER=https://id.example.com
+      - config.JWT_JWKS_URI=https://id.example.com/jwks

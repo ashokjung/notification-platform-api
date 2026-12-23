@@ -1,0 +1,6 @@
+apiVersion: v2
+name: notification-platform
+description: Multi-channel notification platform (API, worker and migrations)
+type: application
+version: 1.0.0
+appVersion: '1.0.0'

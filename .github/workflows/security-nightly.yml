@@ -1,0 +1,20 @@
+# New vulnerabilities are published even when the code does not change.
+name: Security (nightly)
+
+on:
+  schedule:
+    - cron: '23 4 * * *'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  scan:
+    permissions:
+      contents: read
+      security-events: write
+      actions: read
+    uses: ashokjung/github-actions-platform/.github/workflows/security-scan.yml@v1
+    with:
+      codeql-languages: javascript-typescript
+      semgrep-config: p/default p/javascript p/typescript p/nodejs

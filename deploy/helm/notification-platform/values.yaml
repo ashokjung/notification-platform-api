@@ -1,0 +1,58 @@
+# Defaults are production-shaped. deploy-helm.yml sets image.repository and image.digest.
+image:
+  repository: ''
+  digest: '' # sha256:... Preferred: the exact image that CI scanned.
+  tag: '' # Used only when digest is empty.
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+# A Secret you create (or sync with External Secrets). Its keys become environment
+# variables. Required: DATABASE_URL, RABBITMQ_URL, REDIS_URL and provider credentials.
+# See docs/runbooks.md#deploy.
+existingSecret: notification-platform
+
+# Non-secret settings. Every name is documented in src/config/config.ts.
+config:
+  APP_ENV: production
+  LOG_LEVEL: info
+  JWT_ISSUER: '' # required
+  JWT_AUDIENCE: notification-platform
+  JWT_JWKS_URI: '' # required, https
+  EMAIL_PROVIDERS: sendgrid
+  SMS_PROVIDERS: twilio
+  PUSH_PROVIDERS: fcm
+
+api:
+  replicas: 2
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 65 }
+  resources:
+    requests: { cpu: 250m, memory: 384Mi }
+    limits: { memory: 768Mi }
+
+worker:
+  replicas: 2
+  # CPU is a rough proxy for backlog. With KEDA, scale on queue_messages_ready instead.
+  autoscaling: { enabled: true, minReplicas: 2, maxReplicas: 10, targetCPUUtilizationPercentage: 65 }
+  resources:
+    requests: { cpu: 250m, memory: 384Mi }
+    limits: { memory: 768Mi }
+
+service:
+  port: 80
+
+ingress:
+  enabled: false
+  className: ''
+  annotations: {}
+  host: notifications.example.com
+  tlsSecretName: notifications-tls
+
+networkPolicy:
+  enabled: true
+  # Namespaces allowed to reach the pods, by the standard kubernetes.io/metadata.name label.
+  ingressFromNamespaces: [ingress-nginx, monitoring]
+
+monitoring:
+  serviceMonitor: false # needs the Prometheus Operator
+  prometheusRule: false
+  dashboard: false # ConfigMap for the Grafana sidecar

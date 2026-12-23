@@ -1,0 +1,115 @@
+{{- range $component := list "api" "worker" }}
+{{- $settings := index $.Values $component }}
+{{- $ctx := dict "root" $ "component" $component }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  labels:
+    {{- include "np.labels" $ | nindent 4 }}
+    app.kubernetes.io/component: {{ $component }}
+spec:
+  {{- if not $settings.autoscaling.enabled }}
+  replicas: {{ $settings.replicas }}
+  {{- end }}
+  revisionHistoryLimit: 5
+  selector:
+    matchLabels:
+      {{- include "np.selector" $ctx | nindent 6 }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  template:
+    metadata:
+      labels:
+        {{- include "np.selector" $ctx | nindent 8 }}
+      annotations:
+        # Restart pods when the configuration changes.
+        checksum/config: {{ toYaml $.Values.config | sha256sum }}
+    spec:
+      {{- include "np.podSecurity" $ | nindent 6 }}
+      # Long enough for in-flight sends (PROVIDER_TIMEOUT_MS per provider) to finish.
+      terminationGracePeriodSeconds: 45
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "np.selector" $ctx | nindent 14 }}
+      containers:
+        - name: {{ $component }}
+          image: {{ include "np.image" $ | quote }}
+          imagePullPolicy: {{ $.Values.image.pullPolicy }}
+          command: ['node', {{ eq $component "api" | ternary "dist/main.js" "dist/worker.js" | squote }}]
+          {{- include "np.containerSecurity" $ | nindent 10 }}
+          env:
+            - { name: APP_ROLE, value: {{ $component }} }
+            - { name: PORT, value: '3000' }
+          envFrom:
+            - configMapRef: { name: {{ $.Release.Name }}-config }
+            - secretRef: { name: {{ $.Values.existingSecret }} }
+          ports:
+            - { name: http, containerPort: 3000 }
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 5
+            timeoutSeconds: 3
+          lifecycle:
+            # Give load balancers time to stop sending requests before the app starts closing.
+            preStop:
+              exec: { command: ['node', '-e', 'setTimeout(() => {}, 5000)'] }
+          resources:
+            {{- toYaml $settings.resources | nindent 12 }}
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            {{- if $.Values.localJwksConfigMap }}
+            - { name: dev-auth, mountPath: /etc/dev-auth, readOnly: true }
+            {{- end }}
+      volumes:
+        - { name: tmp, emptyDir: {} }
+        {{- with $.Values.localJwksConfigMap }}
+        - { name: dev-auth, configMap: { name: {{ . }} } }
+        {{- end }}
+---
+{{- if $settings.autoscaling.enabled }}
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  labels:
+    {{- include "np.labels" $ | nindent 4 }}
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: {{ $.Release.Name }}-{{ $component }} }
+  minReplicas: {{ $settings.autoscaling.minReplicas }}
+  maxReplicas: {{ $settings.autoscaling.maxReplicas }}
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target:
+          type: Utilization
+          averageUtilization: {{ $settings.autoscaling.targetCPUUtilizationPercentage }}
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ $.Release.Name }}-{{ $component }}
+  labels:
+    {{- include "np.labels" $ | nindent 4 }}
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels:
+      {{- include "np.selector" $ctx | nindent 6 }}
+---
+{{- end }}
+{{- end }}

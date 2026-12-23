@@ -1,0 +1,21 @@
+# Throwaway services for the integration tests, on ports that do not clash with compose.yaml.
+#   docker compose -f compose.test.yml up -d --wait && npm run test:integration
+name: notification-platform-test
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: notifications_test }
+    ports: ['127.0.0.1:55432:5432']
+    tmpfs: [/var/lib/postgresql/data]
+    healthcheck:
+      { test: ['CMD', 'pg_isready', '-U', 'app', '-d', 'notifications_test'], interval: 2s, retries: 30 }
+  rabbitmq:
+    image: rabbitmq:3.13-alpine
+    environment: { RABBITMQ_DEFAULT_USER: app, RABBITMQ_DEFAULT_PASS: app, RABBITMQ_DEFAULT_VHOST: test }
+    ports: ['127.0.0.1:55672:5672']
+    healthcheck:
+      { test: ['CMD', 'rabbitmq-diagnostics', '-q', 'check_port_connectivity'], interval: 3s, retries: 30 }
+  redis:
+    image: redis:7-alpine
+    ports: ['127.0.0.1:56379:6379']
+    healthcheck: { test: ['CMD', 'redis-cli', 'ping'], interval: 2s, retries: 30 }

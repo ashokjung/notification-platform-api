@@ -1,0 +1,14 @@
+{{- if eq .Values.config.APP_ENV "production" }}
+{{- $_ := required "config.JWT_ISSUER is required" .Values.config.JWT_ISSUER }}
+{{- $_ := required "config.JWT_JWKS_URI is required" .Values.config.JWT_JWKS_URI }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ .Release.Name }}-config
+  labels:
+    {{- include "np.labels" . | nindent 4 }}
+data:
+  {{- range $key, $value := .Values.config }}
+  {{ $key }}: {{ $value | quote }}
+  {{- end }}

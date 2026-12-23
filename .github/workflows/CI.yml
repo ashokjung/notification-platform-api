@@ -1,0 +1,131 @@
+# Built on https://github.com/ashokjung/github-actions-platform
+#
+#   pull request   quality checks, tests, security scans, then an image that is scanned
+#                  and pushed as pr-<number> (fork and Dependabot PRs: scanned, not pushed)
+#   push to main   the same, pushed as main, latest and sha-<commit>
+#   tag v1.2.3     the same, pushed as 1.2.3 and 1.2
+#
+# Required repository secrets: DOCKERHUB_USERNAME, DOCKERHUB_TOKEN (Read & Write token).
+name: CI
+
+on:
+  push:
+    branches: [main]
+    tags: ['v*.*.*']
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # npm ci, ESLint, Prettier, tsc, unit tests and build, plus Gitleaks, Semgrep, Trivy, CodeQL and SBOM.
+  quality:
+    name: Quality & security
+    permissions:
+      contents: read
+      packages: read
+      security-events: write
+      actions: read
+    uses: ashokjung/github-actions-platform/.github/workflows/nodejs-ci.yml@v1
+    with:
+      node-version: '24'
+      package-manager: npm
+      lint: required
+      format-check: required
+      typecheck: required
+      test: required
+      build: required
+      build-output: dist
+      # Unit tests alone cover about a third of the code; most of it only means something with a
+      # real database and broker. The 80% gate is on the combined run in the next job.
+      coverage-threshold: 0
+      artifact-name: notification-platform-api
+
+  # Runs here and not in nodejs-ci.yml because a reusable workflow cannot be given service containers.
+  integration:
+    name: Integration tests & coverage gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: app
+          POSTGRES_PASSWORD: app
+          POSTGRES_DB: notifications_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U app -d notifications_test"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+      rabbitmq:
+        image: rabbitmq:3.13-alpine
+        env:
+          RABBITMQ_DEFAULT_USER: app
+          RABBITMQ_DEFAULT_PASS: app
+          RABBITMQ_DEFAULT_VHOST: test
+        ports: ['5672:5672']
+        options: >-
+          --health-cmd "rabbitmq-diagnostics -q check_port_connectivity"
+          --health-interval 5s --health-timeout 10s --health-retries 20
+      redis:
+        image: redis:7-alpine
+        ports: ['6379:6379']
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s --health-timeout 5s --health-retries 20
+    env:
+      TEST_DATABASE_URL: postgresql://app:app@localhost:5432/notifications_test
+      TEST_RABBITMQ_URL: amqp://app:app@localhost:5672/test
+      TEST_REDIS_URL: redis://localhost:6379/1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ashokjung/github-actions-platform/actions/setup-node-project@v1
+        with:
+          node-version: '24'
+          package-manager: npm
+      - name: Unit and integration tests
+        run: npm run test:all
+      - name: Test results
+        if: ${{ !cancelled() }}
+        uses: ashokjung/github-actions-platform/actions/test-report@v1
+        with:
+          name: Unit and integration tests
+          files: junit.xml
+      - name: Coverage gate
+        uses: ashokjung/github-actions-platform/actions/coverage-gate@v1
+        with:
+          files: coverage/lcov.info
+          threshold: 80
+      - name: OpenAPI document is up to date
+        run: |
+          npm run build
+          npm run openapi
+          git diff --exit-code -- docs/openapi.json
+
+  # Build with Buildx -> Trivy scan -> push -> SBOM and provenance. Nothing is pushed if the scan fails.
+  image:
+    name: Docker image
+    needs: [quality, integration]
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+      security-events: write
+    uses: ashokjung/github-actions-platform/.github/workflows/docker-build.yml@v1
+    with:
+      registry: dockerhub # or ghcr, which needs no secrets
+      context: .
+      platforms: linux/amd64
+      tag-latest: true
+    secrets:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
