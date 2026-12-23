@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # One image runs everything: the API (default), `node dist/worker.js` and `node dist/cli/migrate.js`.
 # Pin the base image by digest once you have chosen a patch level (Dependabot keeps it current).
-FROM node:24-bookworm-slim AS build
+FROM node:26-bookworm-slim AS build
 WORKDIR /app
 COPY package.json package-lock.json prisma.config.ts ./
 COPY prisma ./prisma
@@ -12,7 +12,7 @@ COPY src ./src
 RUN npm run build && npm prune --omit=dev --omit=peer --omit=optional --ignore-scripts --no-audit --no-fund \
   && node -e "require('@prisma/client'); require('@prisma/adapter-pg')"
 
-FROM node:24-bookworm-slim AS runtime
+FROM node:26-bookworm-slim AS runtime
 ENV NODE_ENV=production
 # Pick up OS security fixes, and drop npm: it is unused here and a frequent source of findings.
 RUN apt-get update && apt-get upgrade -y && rm -rf /var/lib/apt/lists/* \
